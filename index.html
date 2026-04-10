@@ -1,0 +1,855 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Simulasi Peta Kota A*</title>
+  <style>
+    body {
+      margin: 0;
+      font-family: Arial, sans-serif;
+      background: #eef3f8;
+      color: #1d1d1d;
+    }
+
+    .app {
+      max-width: 1280px;
+      margin: 18px auto;
+      padding: 12px;
+      text-align: center;
+    }
+
+    h2 {
+      margin: 8px 0 14px;
+    }
+
+    .toolbar {
+      display: flex;
+      gap: 10px;
+      justify-content: center;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+
+    button {
+      padding: 10px 14px;
+      border: none;
+      border-radius: 8px;
+      background: #2563eb;
+      color: white;
+      cursor: pointer;
+      font-size: 14px;
+    }
+
+    button:hover {
+      background: #1d4ed8;
+    }
+
+    canvas {
+      width: 100%;
+      max-width: 1200px;
+      height: auto;
+      border: 3px solid #2f3b52;
+      border-radius: 12px;
+      background: white;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+      touch-action: none;
+    }
+
+    .info {
+      margin-top: 10px;
+      padding: 10px 12px;
+      background: #ffffff;
+      border: 1px solid #d7deea;
+      border-radius: 10px;
+      text-align: left;
+      max-width: 1200px;
+      margin-left: auto;
+      margin-right: auto;
+      min-height: 24px;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <h2>Simulasi Peta Kota Berbasis A*</h2>
+
+    <div class="toolbar">
+      <button id="btnRandomMap">Acak Map</button>
+      <button id="btnRandomPos">Acak Posisi</button>
+      <button id="btnFind">Cari Rute Terpendek</button>
+      <button id="btnTrack">Start Track</button>
+      <button id="btnResetView">Reset View</button>
+    </div>
+
+    <canvas id="canvas" width="1200" height="800"></canvas>
+
+    <div class="info" id="info">
+      Drag untuk scroll, scroll mouse untuk zoom.
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d");
+
+    const btnRandomMap = document.getElementById("btnRandomMap");
+    const btnRandomPos = document.getElementById("btnRandomPos");
+    const btnFind = document.getElementById("btnFind");
+    const btnTrack = document.getElementById("btnTrack");
+    const btnResetView = document.getElementById("btnResetView");
+    const info = document.getElementById("info");
+
+    const WORLD = { width: 1700, height: 1200 };
+
+    const VIEW = {
+      scale: 1,
+      offsetX: 35,
+      offsetY: 30,
+      dragging: false,
+      startX: 0,
+      startY: 0,
+      originX: 0,
+      originY: 0
+    };
+
+    let seed = 1;
+    let nodes = [];
+    let startNode = null;
+    let endNode = null;
+    let shortestPath = [];
+
+    let trackPlaying = false;
+    let trackDistance = 0;
+    const trackSpeed = 260;
+    let lastTime = 0;
+
+    function rand(min, max) {
+      return Math.random() * (max - min) + min;
+    }
+
+    function clamp(value, min, max) {
+      return Math.max(min, Math.min(max, value));
+    }
+
+    function distance(a, b) {
+      return Math.hypot(a.x - b.x, a.y - b.y);
+    }
+
+    function labelForIndex(index) {
+      return String.fromCharCode(65 + index);
+    }
+
+    class Node {
+      constructor(id, label, x, y) {
+        this.id = id;
+        this.label = label;
+        this.x = x;
+        this.y = y;
+        this.neighbors = [];
+      }
+    }
+
+    function connect(a, b) {
+      const cost = distance(a, b);
+      a.neighbors.push({ node: b, cost });
+      b.neighbors.push({ node: a, cost });
+    }
+
+    function hash2(a, b) {
+      let n = (a + 1) * 73856093 ^ (b + 1) * 19349663 ^ seed * 83492791;
+      n = (n ^ (n >>> 13)) * 1274126177;
+      return (n >>> 0) / 4294967295;
+    }
+
+    function jitter(index, amount) {
+      return (hash2(index, amount) - 0.5) * 2 * amount;
+    }
+
+    const baseSlots = [
+      { x: 90,  y: 80  }, { x: 315, y: 70  }, { x: 570, y: 90  }, { x: 830, y: 85  }, { x: 1090, y: 100 }, { x: 1420, y: 90  },
+      { x: 80,  y: 300 }, { x: 310, y: 280 }, { x: 580, y: 260 }, { x: 840, y: 270 }, { x: 1100, y: 260 }, { x: 1425, y: 280 },
+      { x: 100, y: 530 }, { x: 340, y: 505 }, { x: 600, y: 480 }, { x: 850, y: 500 }, { x: 1110, y: 475 }, { x: 1430, y: 520 },
+      { x: 90,  y: 770 }, { x: 330, y: 740 }, { x: 610, y: 760 }, { x: 860, y: 735 }, { x: 1120, y: 760 }, { x: 1410, y: 740 }
+    ];
+
+    const edgePairs = [
+      [0,1],[1,2],[2,3],[3,4],[4,5],
+      [6,7],[7,8],[8,9],[9,10],[10,11],
+      [12,13],[13,14],[14,15],[15,16],[16,17],
+      [18,19],[19,20],[20,21],[21,22],[22,23],
+
+      [0,6],[1,7],[2,8],[3,9],[4,10],[5,11],
+      [6,12],[7,13],[8,14],[9,15],[10,16],[11,17],
+      [12,18],[13,19],[14,20],[15,21],[16,22],[17,23],
+
+      [0,7],[1,6],[1,8],[2,7],[2,9],[3,8],[3,10],[4,9],[4,11],
+      [7,14],[8,13],[8,15],[9,14],[9,16],[10,15],
+      [13,20],[14,19],[15,22],[16,21],[17,23]
+    ];
+
+    let buildings = [];
+    let parks = [];
+    let trees = [];
+    let parkedCars = [];
+
+    function createCityDecor() {
+      buildings = [
+        { x: 180, y: 135, w: 190, h: 120, type: "building" },
+        { x: 430, y: 120, w: 150, h: 115, type: "park" },
+        { x: 620, y: 130, w: 170, h: 120, type: "building" },
+        { x: 870, y: 120, w: 210, h: 120, type: "park" },
+        { x: 1140, y: 125, w: 190, h: 110, type: "building" },
+
+        { x: 170, y: 345, w: 180, h: 150, type: "park" },
+        { x: 410, y: 335, w: 190, h: 150, type: "building" },
+        { x: 650, y: 320, w: 220, h: 160, type: "park" },
+        { x: 930, y: 330, w: 220, h: 150, type: "building" },
+        { x: 1200, y: 330, w: 150, h: 150, type: "park" },
+
+        { x: 150, y: 560, w: 200, h: 150, type: "building" },
+        { x: 405, y: 560, w: 210, h: 150, type: "park" },
+        { x: 675, y: 550, w: 175, h: 160, type: "building" },
+        { x: 920, y: 555, w: 220, h: 155, type: "park" },
+        { x: 1170, y: 565, w: 165, h: 145, type: "building" }
+      ];
+
+      trees = [
+        [470, 150],[510, 165],[460, 190],[520, 190],[470, 225],
+        [930, 155],[970, 160],[1010, 178],[920, 190],[980, 210],
+        [195, 390],[245, 360],[285, 395],[220, 440],[280, 430],
+        [740, 380],[785, 355],[820, 395],[760, 435],[830, 425],
+        [455, 610],[495, 600],[535, 625],[470, 665],[530, 660],
+        [965, 620],[1010, 605],[1065, 630],[980, 670],[1070, 665]
+      ];
+
+      parkedCars = [
+        { x: 250, y: 240, w: 28, h: 14, color: "#e11d48", angle: 0 },
+        { x: 305, y: 255, w: 28, h: 14, color: "#f59e0b", angle: 0 },
+        { x: 350, y: 268, w: 28, h: 14, color: "#2563eb", angle: 0 },
+        { x: 1220, y: 210, w: 28, h: 14, color: "#22c55e", angle: 0 },
+        { x: 1280, y: 225, w: 28, h: 14, color: "#f97316", angle: 0 },
+        { x: 1180, y: 610, w: 28, h: 14, color: "#ec4899", angle: 0 },
+        { x: 1265, y: 632, w: 28, h: 14, color: "#0ea5e9", angle: 0 }
+      ];
+    }
+
+    function buildMap() {
+      seed = Date.now() % 1000000;
+
+      nodes = baseSlots.map((p, index) => new Node(
+        index,
+        labelForIndex(index),
+        p.x + jitter(index, 22),
+        p.y + jitter(index + 33, 16)
+      ));
+
+      nodes.forEach((n) => (n.neighbors = []));
+      edgePairs.forEach(([a, b]) => connect(nodes[a], nodes[b]));
+
+      startNode = nodes[0];
+      endNode = nodes[nodes.length - 1];
+      shortestPath = [];
+      trackPlaying = false;
+      trackDistance = 0;
+      btnTrack.textContent = "Start Track";
+
+      createCityDecor();
+      updateInfo("Map peta kota berhasil dibuat.");
+    }
+
+    function setRandomStartEnd() {
+      if (nodes.length < 2) return;
+
+      startNode = nodes[Math.floor(Math.random() * nodes.length)];
+      do {
+        endNode = nodes[Math.floor(Math.random() * nodes.length)];
+      } while (endNode === startNode);
+
+      shortestPath = [];
+      trackPlaying = false;
+      trackDistance = 0;
+      btnTrack.textContent = "Start Track";
+      updateInfo(`Start dan end diacak: ${startNode.label} ke ${endNode.label}.`);
+    }
+
+    function resetView() {
+      VIEW.scale = 1;
+      VIEW.offsetX = 35;
+      VIEW.offsetY = 30;
+      VIEW.dragging = false;
+      updateInfo("Tampilan direset.");
+    }
+
+    function pathLength(path) {
+      if (!path || path.length < 2) return 0;
+      let total = 0;
+      for (let i = 0; i < path.length - 1; i++) {
+        total += distance(path[i], path[i + 1]);
+      }
+      return total;
+    }
+
+    function pathToString(path) {
+      return path.map((n) => n.label).join(" → ");
+    }
+
+    function updateInfo(extraText) {
+      let text = extraText;
+
+      if (startNode && endNode) {
+        text += ` | Start: ${startNode.label} | End: ${endNode.label}`;
+      }
+
+      if (shortestPath.length > 1) {
+        text += ` | Rute: ${pathToString(shortestPath)} | Jarak: ${pathLength(shortestPath).toFixed(1)}`;
+      }
+
+      info.textContent = text;
+    }
+
+    function reconstructPath(cameFrom, current) {
+      const path = [current];
+      while (cameFrom.has(current)) {
+        current = cameFrom.get(current);
+        path.push(current);
+      }
+      return path.reverse();
+    }
+
+    function aStar(start, goal) {
+      const openSet = [start];
+      const openSetTracker = new Set([start]);
+      const cameFrom = new Map();
+
+      const gScore = new Map();
+      const fScore = new Map();
+
+      nodes.forEach((n) => {
+        gScore.set(n, Infinity);
+        fScore.set(n, Infinity);
+      });
+
+      gScore.set(start, 0);
+      fScore.set(start, distance(start, goal));
+
+      while (openSet.length > 0) {
+        openSet.sort((a, b) => fScore.get(a) - fScore.get(b));
+        const current = openSet.shift();
+        openSetTracker.delete(current);
+
+        if (current === goal) {
+          return reconstructPath(cameFrom, current);
+        }
+
+        current.neighbors.forEach(({ node: neighbor, cost }) => {
+          const tentativeG = gScore.get(current) + cost;
+
+          if (tentativeG < gScore.get(neighbor)) {
+            cameFrom.set(neighbor, current);
+            gScore.set(neighbor, tentativeG);
+            fScore.set(neighbor, tentativeG + distance(neighbor, goal));
+
+            if (!openSetTracker.has(neighbor)) {
+              openSet.push(neighbor);
+              openSetTracker.add(neighbor);
+            }
+          }
+        });
+      }
+
+      return [];
+    }
+
+    function findRoute() {
+      shortestPath = aStar(startNode, endNode);
+      trackDistance = 0;
+      trackPlaying = false;
+      btnTrack.textContent = "Start Track";
+
+      if (shortestPath.length > 1) {
+        updateInfo("Rute terpendek ditemukan.");
+      } else {
+        updateInfo("Rute tidak ditemukan.");
+      }
+    }
+
+    function toggleTrack() {
+      if (shortestPath.length < 2) {
+        findRoute();
+        if (shortestPath.length < 2) return;
+      }
+
+      const total = pathLength(shortestPath);
+      if (!trackPlaying && trackDistance >= total) {
+        trackDistance = 0;
+      }
+
+      trackPlaying = !trackPlaying;
+      btnTrack.textContent = trackPlaying ? "Pause Track" : "Start Track";
+    }
+
+    function getPointAtDistance(path, targetDistance) {
+      if (!path || path.length === 0) return null;
+      if (path.length === 1) {
+        return { x: path[0].x, y: path[0].y, angle: 0 };
+      }
+
+      let walked = 0;
+
+      for (let i = 0; i < path.length - 1; i++) {
+        const a = path[i];
+        const b = path[i + 1];
+        const segLen = distance(a, b);
+
+        if (walked + segLen >= targetDistance) {
+          const t = (targetDistance - walked) / segLen;
+          const x = a.x + (b.x - a.x) * t;
+          const y = a.y + (b.y - a.y) * t;
+          const angle = Math.atan2(b.y - a.y, b.x - a.x);
+          return { x, y, angle };
+        }
+
+        walked += segLen;
+      }
+
+      const last = path[path.length - 1];
+      const prev = path[path.length - 2];
+      return {
+        x: last.x,
+        y: last.y,
+        angle: Math.atan2(last.y - prev.y, last.x - prev.x)
+      };
+    }
+
+    function updateAnimation(dt) {
+      if (!trackPlaying || shortestPath.length < 2) return;
+
+      const total = pathLength(shortestPath);
+      trackDistance += trackSpeed * dt;
+
+      if (trackDistance >= total) {
+        trackDistance = total;
+        trackPlaying = false;
+        btnTrack.textContent = "Start Track";
+      }
+    }
+
+    function drawRoad(a, b) {
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2;
+
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = -dy / len;
+      const ny = dx / len;
+
+      const bend = ((a.id * 71 + b.id * 47 + seed * 3) % 1000) / 1000;
+      const curv = (bend - 0.5) * 48;
+      const cx = mx + nx * curv;
+      const cy = my + ny * curv;
+
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+
+      ctx.strokeStyle = "#1f2937";
+      ctx.lineWidth = 36 / VIEW.scale;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.quadraticCurveTo(cx, cy, b.x, b.y);
+      ctx.stroke();
+
+      ctx.strokeStyle = "#414752";
+      ctx.lineWidth = 26 / VIEW.scale;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.quadraticCurveTo(cx, cy, b.x, b.y);
+      ctx.stroke();
+
+      ctx.strokeStyle = "#f8fafc";
+      ctx.lineWidth = 2.4 / VIEW.scale;
+      ctx.setLineDash([14 / VIEW.scale, 13 / VIEW.scale]);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.quadraticCurveTo(cx, cy, b.x, b.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    function drawEdges() {
+      const seen = new Set();
+
+      nodes.forEach((a) => {
+        a.neighbors.forEach(({ node: b }) => {
+          const key = a.id < b.id ? `${a.id}-${b.id}` : `${b.id}-${a.id}`;
+          if (seen.has(key)) return;
+          seen.add(key);
+          drawRoad(a, b);
+        });
+      });
+    }
+
+    function drawPath(path, color) {
+      if (!path || path.length < 2) return;
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 8 / VIEW.scale;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.setLineDash([]);
+
+      ctx.beginPath();
+      ctx.moveTo(path[0].x, path[0].y);
+      for (let i = 1; i < path.length; i++) {
+        ctx.lineTo(path[i].x, path[i].y);
+      }
+      ctx.stroke();
+    }
+
+    function drawTree(x, y, size = 1) {
+      ctx.fillStyle = "#2f8f3a";
+      ctx.beginPath();
+      ctx.arc(x, y, 7 * size, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#236b2c";
+      ctx.beginPath();
+      ctx.arc(x - 5 * size, y + 2 * size, 5 * size, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(x + 6 * size, y + 2 * size, 5 * size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function drawDistrict(d) {
+      if (d.type === "building") {
+        ctx.fillStyle = "#d7dbe1";
+        ctx.fillRect(d.x, d.y, d.w, d.h);
+
+        ctx.fillStyle = "#a7b0ba";
+        ctx.fillRect(d.x + 12, d.y + 12, d.w - 24, 10);
+
+        ctx.fillStyle = "#7d8691";
+        ctx.fillRect(d.x + 20, d.y + 22, d.w - 40, d.h - 40);
+
+        ctx.fillStyle = "#bcc3cc";
+        ctx.fillRect(d.x + 30, d.y + 32, d.w - 60, d.h - 60);
+
+        ctx.strokeStyle = "rgba(0,0,0,0.12)";
+        ctx.lineWidth = 2 / VIEW.scale;
+        ctx.strokeRect(d.x, d.y, d.w, d.h);
+      } else {
+        ctx.fillStyle = "#cdecc6";
+        ctx.fillRect(d.x, d.y, d.w, d.h);
+
+        ctx.fillStyle = "#a9d49a";
+        ctx.fillRect(d.x + 8, d.y + 8, d.w - 16, 10);
+
+        ctx.strokeStyle = "rgba(0,0,0,0.12)";
+        ctx.lineWidth = 2 / VIEW.scale;
+        ctx.strokeRect(d.x, d.y, d.w, d.h);
+
+        for (let i = 0; i < 6; i++) {
+          const tx = d.x + 24 + i * ((d.w - 48) / 5);
+          const ty = d.y + 24 + ((i % 2) * 18);
+          drawTree(tx, ty, 1);
+        }
+      }
+    }
+
+    function drawParkDetail() {
+      trees.forEach(([x, y]) => drawTree(x, y, 1));
+    }
+
+    function drawCar(car) {
+      ctx.save();
+      ctx.translate(car.x, car.y);
+      ctx.rotate(car.angle || 0);
+      ctx.fillStyle = car.color || "#ef4444";
+      ctx.fillRect(-car.w / 2, -car.h / 2, car.w, car.h);
+      ctx.fillStyle = "#e5eefc";
+      ctx.fillRect(-car.w * 0.15, -car.h * 0.25, car.w * 0.3, car.h * 0.3);
+      ctx.restore();
+    }
+
+    function drawVehicle() {
+      if (shortestPath.length < 2) return;
+
+      const p = getPointAtDistance(shortestPath, trackDistance);
+      if (!p) return;
+
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.angle);
+
+      ctx.fillStyle = "#2563eb";
+      ctx.fillRect(-15 / VIEW.scale, -8 / VIEW.scale, 30 / VIEW.scale, 16 / VIEW.scale);
+
+      ctx.fillStyle = "#dbeafe";
+      ctx.fillRect(-5 / VIEW.scale, -4 / VIEW.scale, 10 / VIEW.scale, 4 / VIEW.scale);
+
+      ctx.restore();
+    }
+
+    function drawNode(node) {
+      const r = 8 / VIEW.scale;
+
+      ctx.beginPath();
+      if (node === startNode) {
+        ctx.fillStyle = "#ef4444";
+      } else if (node === endNode) {
+        ctx.fillStyle = "#8b5cf6";
+      } else {
+        ctx.fillStyle = "#5aa84f";
+      }
+      ctx.arc(node.x, node.y, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.2 / VIEW.scale;
+      ctx.stroke();
+
+      ctx.fillStyle = "#111827";
+      ctx.font = `${12 / VIEW.scale}px Arial`;
+      ctx.fillText(node.label, node.x - 4 / VIEW.scale, node.y - 13 / VIEW.scale);
+    }
+
+    function drawFlag(node, flagColor, text) {
+      const top = node.y - 26 / VIEW.scale;
+      const bottom = node.y + 18 / VIEW.scale;
+
+      ctx.strokeStyle = "#374151";
+      ctx.lineWidth = 2 / VIEW.scale;
+      ctx.beginPath();
+      ctx.moveTo(node.x, top);
+      ctx.lineTo(node.x, bottom);
+      ctx.stroke();
+
+      ctx.fillStyle = flagColor;
+      ctx.beginPath();
+      ctx.moveTo(node.x, top + 3 / VIEW.scale);
+      ctx.lineTo(node.x + 18 / VIEW.scale, top + 8 / VIEW.scale);
+      ctx.lineTo(node.x, top + 13 / VIEW.scale);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = "#111827";
+      ctx.font = `${12 / VIEW.scale}px Arial`;
+      ctx.fillText(text, node.x + 22 / VIEW.scale, top + 12 / VIEW.scale);
+    }
+
+    function drawWorldBackground() {
+      ctx.fillStyle = "#f7fbff";
+      ctx.fillRect(0, 0, WORLD.width, WORLD.height);
+
+      for (let x = 0; x <= WORLD.width; x += 100) {
+        ctx.strokeStyle = "#e7edf5";
+        ctx.lineWidth = 1 / VIEW.scale;
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, WORLD.height);
+        ctx.stroke();
+      }
+
+      for (let y = 0; y <= WORLD.height; y += 100) {
+        ctx.strokeStyle = "#e7edf5";
+        ctx.lineWidth = 1 / VIEW.scale;
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(WORLD.width, y);
+        ctx.stroke();
+      }
+    }
+
+    function drawMapDecor() {
+      drawWorldBackground();
+
+      const sideWalkColor = "#ded2b8";
+      const roadStripe = "#f8fafc";
+
+      const mainRoads = [
+        [[60, 65], [1540, 95]],
+        [[55, 250], [1555, 280]],
+        [[75, 470], [1560, 500]],
+        [[65, 705], [1540, 730]],
+        [[80, 80], [85, 1120]],
+        [[410, 60], [420, 1140]],
+        [[720, 70], [735, 1130]],
+        [[1040, 60], [1050, 1140]],
+        [[1380, 55], [1390, 1130]]
+      ];
+
+      mainRoads.forEach((line) => {
+        const a = { x: line[0][0], y: line[0][1] };
+        const b = { x: line[1][0], y: line[1][1] };
+        drawRoad(a, b);
+      });
+
+      ctx.save();
+      ctx.strokeStyle = roadStripe;
+      ctx.lineWidth = 3 / VIEW.scale;
+      ctx.setLineDash([16 / VIEW.scale, 12 / VIEW.scale]);
+
+      // lane markings on several roads
+      [
+        [[60, 65], [1540, 95]],
+        [[55, 250], [1555, 280]],
+        [[75, 470], [1560, 500]],
+        [[65, 705], [1540, 730]],
+        [[80, 80], [85, 1120]]
+      ].forEach((line) => {
+        ctx.beginPath();
+        ctx.moveTo(line[0][0], line[0][1]);
+        ctx.lineTo(line[1][0], line[1][1]);
+        ctx.stroke();
+      });
+      ctx.restore();
+
+      // Sidewalk strips around the central block to make it feel like a city map
+      ctx.fillStyle = sideWalkColor;
+      ctx.fillRect(300, 300, 1060, 28);
+      ctx.fillRect(300, 500, 1060, 28);
+      ctx.fillRect(300, 300, 28, 430);
+      ctx.fillRect(1332, 300, 28, 430);
+
+      // Central inner road ring
+      const ring = [
+        [[315, 325], [1320, 330]],
+        [[315, 325], [320, 705]],
+        [[320, 705], [1320, 700]],
+        [[1320, 330], [1320, 700]]
+      ];
+      ring.forEach((line) => drawRoad({ x: line[0][0], y: line[0][1] }, { x: line[1][0], y: line[1][1] }));
+
+      // Diagonal connectors like the illustration
+      drawRoad({ x: 315, y: 325 }, { x: 510, y: 220 });
+      drawRoad({ x: 1320, y: 330 }, { x: 1425, y: 285 });
+      drawRoad({ x: 320, y: 705 }, { x: 470, y: 640 });
+      drawRoad({ x: 1320, y: 700 }, { x: 1490, y: 630 });
+
+      drawRoad({ x: 510, y: 220 }, { x: 720, y: 245 });
+      drawRoad({ x: 720, y: 245 }, { x: 925, y: 265 });
+      drawRoad({ x: 925, y: 265 }, { x: 1090, y: 255 });
+
+      // Draw buildings and parks
+      buildings.forEach(drawDistrict);
+      drawParkDetail();
+
+      // Extra trees on the edges
+      [
+        [115, 155],[145, 180],[160, 610],[230, 620],
+        [1210, 160],[1260, 185],[1270, 605],[1300, 640]
+      ].forEach(([x, y]) => drawTree(x, y, 1));
+
+      // Parked cars as decoration
+      const decorationCars = [
+        { x: 305, y: 205, w: 26, h: 14, color: "#ef4444" },
+        { x: 345, y: 210, w: 26, h: 14, color: "#f59e0b" },
+        { x: 390, y: 215, w: 26, h: 14, color: "#22c55e" },
+        { x: 1190, y: 210, w: 26, h: 14, color: "#0ea5e9" },
+        { x: 1235, y: 225, w: 26, h: 14, color: "#8b5cf6" },
+        { x: 1185, y: 620, w: 26, h: 14, color: "#f97316" },
+        { x: 1230, y: 640, w: 26, h: 14, color: "#ec4899" }
+      ];
+      decorationCars.forEach(drawCar);
+    }
+
+    function draw() {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      ctx.save();
+      ctx.setTransform(VIEW.scale, 0, 0, VIEW.scale, VIEW.offsetX, VIEW.offsetY);
+
+      drawMapDecor();
+      drawEdges();
+      drawPath(shortestPath, "#7c3aed");
+
+      nodes.forEach(drawNode);
+      drawFlag(startNode, "#ef4444", "Start");
+      drawFlag(endNode, "#22c55e", "End");
+      drawVehicle();
+
+      ctx.restore();
+    }
+
+    function screenToWorld(clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      return {
+        x: (clientX - rect.left - VIEW.offsetX) / VIEW.scale,
+        y: (clientY - rect.top - VIEW.offsetY) / VIEW.scale,
+        screenX: clientX - rect.left,
+        screenY: clientY - rect.top
+      };
+    }
+
+    canvas.addEventListener("mousedown", (e) => {
+      VIEW.dragging = true;
+      VIEW.startX = e.clientX;
+      VIEW.startY = e.clientY;
+      VIEW.originX = VIEW.offsetX;
+      VIEW.originY = VIEW.offsetY;
+    });
+
+    window.addEventListener("mousemove", (e) => {
+      if (!VIEW.dragging) return;
+      VIEW.offsetX = VIEW.originX + (e.clientX - VIEW.startX);
+      VIEW.offsetY = VIEW.originY + (e.clientY - VIEW.startY);
+    });
+
+    window.addEventListener("mouseup", () => {
+      VIEW.dragging = false;
+    });
+
+    canvas.addEventListener("wheel", (e) => {
+      e.preventDefault();
+
+      const mouse = screenToWorld(e.clientX, e.clientY);
+      const zoomFactor = e.deltaY < 0 ? 1.1 : 0.9;
+      const newScale = clamp(VIEW.scale * zoomFactor, 0.45, 2.7);
+
+      VIEW.scale = newScale;
+      VIEW.offsetX = mouse.screenX - mouse.x * VIEW.scale;
+      VIEW.offsetY = mouse.screenY - mouse.y * VIEW.scale;
+    }, { passive: false });
+
+    btnRandomMap.addEventListener("click", () => {
+      buildMap();
+      updateInfo("Map diacak ulang.");
+    });
+
+    btnRandomPos.addEventListener("click", () => {
+      setRandomStartEnd();
+    });
+
+    btnFind.addEventListener("click", () => {
+      findRoute();
+    });
+
+    btnTrack.addEventListener("click", () => {
+      toggleTrack();
+    });
+
+    btnResetView.addEventListener("click", () => {
+      resetView();
+    });
+
+    function loop(timestamp) {
+      if (!lastTime) lastTime = timestamp;
+      const dt = (timestamp - lastTime) / 1000;
+      lastTime = timestamp;
+
+      updateAnimation(dt);
+      draw();
+
+      requestAnimationFrame(loop);
+    }
+
+    buildMap();
+    updateInfo("Siap.");
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
